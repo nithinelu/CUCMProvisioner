@@ -12,9 +12,9 @@ from lxml import etree
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from cucm_deployer import workbook                       # noqa: E402
-from cucm_deployer.engine import Deployer                # noqa: E402
-from cucm_deployer.sample import SAMPLE                   # noqa: E402
+from cucm_provisioner import workbook                       # noqa: E402
+from cucm_provisioner.engine import Deployer                # noqa: E402
+from cucm_provisioner.sample import SAMPLE                   # noqa: E402
 
 
 # The XSD makes <dirn> mandatory on Universal Device Template lines, but a UDT
@@ -27,8 +27,6 @@ def main(root, versions=None):
     tmp = os.path.join(tempfile.mkdtemp(), "sample.xlsx")
     workbook.build_template(tmp, SAMPLE)
     data = workbook.read_workbook(tmp)
-    # exercise Update / Delete / Add/Update builders too
-    variants = {"Add": data}
     failures = 0
     for v in versions or ["8.5", "9.1", "10.0", "10.5", "11.0", "11.5", "12.0", "12.5"]:
         xsd = etree.XMLSchema(etree.parse(os.path.join(root, v, "AXLSoap.xsd")))
@@ -52,7 +50,7 @@ def main(root, versions=None):
                 body = env[1]
                 op = body[0]
                 # real XSD uses the targetNamespace of that schema version
-                ns = xsd_ns = f"http://www.cisco.com/AXL/API/{v}"
+                xsd_ns = f"http://www.cisco.com/AXL/API/{v}"
                 op.tag = f"{{{xsd_ns}}}{etree.QName(op).localname}"
                 doc = etree.ElementTree(op)
                 checked += 1

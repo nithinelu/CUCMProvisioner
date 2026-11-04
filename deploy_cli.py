@@ -1,13 +1,13 @@
-"""Command-line deployer (same engine as the dashboard app).
+"""CUCMProvisioner - command line (same engine as the dashboard app).
 
-    py deploy_cli.py template  CUCM_Greenfield.xlsx [--sample]
-    py deploy_cli.py validate  CUCM_Greenfield.xlsx [--version 12.5]
-    py deploy_cli.py dry-run   CUCM_Greenfield.xlsx [--version 12.5]
-    py deploy_cli.py deploy    CUCM_Greenfield.xlsx --host 10.1.1.10 --user axladmin
+    py deploy_cli.py template  CUCMProvisioner.xlsx [--sample]
+    py deploy_cli.py validate  CUCMProvisioner.xlsx [--version 12.5]
+    py deploy_cli.py dry-run   CUCMProvisioner.xlsx [--version 12.5]
+    py deploy_cli.py deploy    CUCMProvisioner.xlsx --host 10.1.1.10 --user axladmin
                                [--version auto] [--sheets "Partitions,Calling Search Spaces"]
                                [--stop-on-error] [--redo] [--in-place]
     py deploy_cli.py inventory --host 10.1.1.10 --user axladmin
-    py deploy_cli.py rollback  CUCM_Greenfield_result_xxx.xlsx
+    py deploy_cli.py rollback  CUCMProvisioner_result_xxx.xlsx
 """
 
 import argparse
@@ -15,16 +15,18 @@ import getpass
 import os
 import sys
 
-from cucm_deployer import workbook
-from cucm_deployer.axl_client import AXLClient, AXLError
-from cucm_deployer.engine import Deployer, results_for_workbook
-from cucm_deployer.sample import SAMPLE
+from cucm_provisioner import CREDIT_ASCII, __version__, workbook
+from cucm_provisioner.axl_client import AXLClient, AXLError
+from cucm_provisioner.engine import Deployer, results_for_workbook
+from cucm_provisioner.sample import SAMPLE
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(HERE, "logs")
 
 
 def connect(args):
+    if not args.host or not args.user:
+        raise SystemExit("--host and --user are required to talk to CUCM")
     pwd = os.environ.get("CUCM_AXL_PASSWORD") or getpass.getpass(f"AXL password for {args.user}: ")
     client = AXLClient(args.host, args.user, pwd, verify_tls=args.verify_tls)
     axl, cucm = client.connect(args.version)
@@ -33,7 +35,9 @@ def connect(args):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Excel-driven CUCM greenfield deployment over AXL")
+    ap = argparse.ArgumentParser(description="CUCMProvisioner - Excel-driven CUCM configuration over AXL",
+                                 epilog=CREDIT_ASCII)
+    ap.add_argument("--about", action="version", version=f"CUCMProvisioner {__version__}  {CREDIT_ASCII}")
     ap.add_argument("command", choices=["template", "validate", "dry-run", "deploy", "inventory",
                                         "rollback"])
     ap.add_argument("workbook", nargs="?")
@@ -49,7 +53,7 @@ def main():
     args = ap.parse_args()
 
     if args.command == "template":
-        path = args.workbook or "CUCM_Greenfield.xlsx"
+        path = args.workbook or "CUCMProvisioner.xlsx"
         workbook.build_template(path, SAMPLE if args.sample else None)
         print("Template written:", path)
         return 0
@@ -62,6 +66,8 @@ def main():
 
     if not args.workbook:
         ap.error("workbook path is required")
+    if not os.path.exists(args.workbook):
+        ap.error(f"workbook not found: {args.workbook}")
 
     if args.command == "rollback":
         base, ext = os.path.splitext(args.workbook)

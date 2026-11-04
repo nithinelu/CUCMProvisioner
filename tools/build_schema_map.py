@@ -1,4 +1,4 @@
-"""Developer tool: build cucm_deployer/axl_schema.json from Cisco AXL XSD files.
+"""Developer tool: build cucm_provisioner/axl_schema.json from Cisco AXL XSD files.
 
 AXL validates the ORDER of child elements (xsd:sequence), and each CUCM release
 adds fields. This script walks the request types of the operations the deployer
@@ -27,7 +27,7 @@ from lxml import etree
 XS = "{http://www.w3.org/2001/XMLSchema}"
 MAX_DEPTH = 7
 
-# Operations used by cucm_deployer/objects.py (add + update for each object).
+# Operations used by cucm_provisioner/objects.py (add + update for each object).
 OBJECTS = [
     "DateTimeGroup", "Region", "Location", "CallManagerGroup", "RoutePartition", "Css",
     "MediaResourceGroup", "MediaResourceList", "Srst", "DevicePool", "SipTrunk", "Gateway",
@@ -182,7 +182,7 @@ def main(root):
             if vals:
                 result["enums"][t] = vals
                 break
-    out = os.path.join(os.path.dirname(__file__), "..", "cucm_deployer", "axl_schema.json")
+    out = os.path.join(os.path.dirname(__file__), "..", "cucm_provisioner", "axl_schema.json")
     with open(out, "w", encoding="utf-8") as f:
         json.dump(result, f, separators=(",", ":"))
     print(f"wrote {out}: {len(ops)} ops x {len(versions)} versions, {len(result['enums'])} enums, "

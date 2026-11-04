@@ -1,4 +1,4 @@
-"""CUCM Greenfield Deployer - dashboard.
+"""CUCMProvisioner - dashboard.
 
 Fill the Excel workbook, load it here, Validate -> Dry Run -> Deploy. Works with
 CUCM 8.5 to 15 over AXL (version auto-detected). Results are written back into
@@ -16,28 +16,19 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from cucm_deployer import __version__, workbook
-from cucm_deployer.axl_client import AXL_VERSIONS, AXLClient, AXLError
-from cucm_deployer.engine import Deployer, results_for_workbook
-from cucm_deployer.objects import DEPLOY_PLAN, SHEET_BY_NAME
-from cucm_deployer.sample import SAMPLE
-from cucm_deployer.schema import vkey
+from cucm_provisioner import COPYRIGHT, __author__, __license__, __version__, workbook
+from cucm_provisioner.axl_client import AXL_VERSIONS, AXLClient
+from cucm_provisioner.engine import Deployer, results_for_workbook
+from cucm_provisioner.objects import DEPLOY_PLAN, SHEET_BY_NAME
+from cucm_provisioner.sample import SAMPLE
+from cucm_provisioner.schema import vkey
+from ui_widgets import (FONT, FONT_SEMI, THEMES, Card, KpiTile, PillButton, ProgressRing,
+                        StepBadge, bar, rounded_rect)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CONFIG = os.path.join(HERE, "config.json")
 LOG_DIR = os.path.join(HERE, "logs")
 TEMPLATES = os.path.join(HERE, "templates")
-
-# palette
-BG = "#F3F5F9"
-CARD = "#FFFFFF"
-NAVY = "#1F3864"
-TEAL = "#0E7C86"
-MUTED = "#6B7280"
-GREEN = "#1E8E3E"
-RED = "#C62828"
-AMBER = "#B26A00"
-BLUE = "#1565C0"
 
 SHEET_ORDER = []
 for _stage, _name in DEPLOY_PLAN:
@@ -63,26 +54,16 @@ def save_config(cfg):
         pass
 
 
-class KpiCard(tk.Frame):
-    def __init__(self, parent, title, color):
-        super().__init__(parent, bg=CARD, highlightbackground="#DDE3EC", highlightthickness=1)
-        tk.Frame(self, bg=color, height=4).pack(fill="x")
-        self.value = tk.Label(self, text="0", font=("Segoe UI", 20, "bold"), fg=color, bg=CARD)
-        self.value.pack(anchor="w", padx=12, pady=(6, 0))
-        tk.Label(self, text=title, font=("Segoe UI", 9), fg=MUTED, bg=CARD).pack(anchor="w", padx=12,
-                                                                                 pady=(0, 8))
-
-    def set(self, v):
-        self.value.config(text=str(v))
-
-
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title(f"CUCM Greenfield Deployer {__version__}")
-        self.geometry("1320x860")
-        self.minsize(1100, 720)
-        self.configure(bg=BG)
+        self.title(f"CUCMProvisioner {__version__}")
+        self.geometry("1380x900")
+        try:
+            self.state("zoomed")        # use the whole screen on Windows
+        except tk.TclError:
+            pass
+        self.minsize(1180, 760)
         ico = os.path.join(HERE, "app.ico")
         if os.path.exists(ico):
             try:
@@ -90,15 +71,19 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
         self.cfg = load_config()
+        self.theme = self.cfg.get("theme", "light")
         self.client = None
+        self.conn_text = ""
         self.data = {}
         self.issues = []
         self.tasks = []
         self.inventory = {}
         self.sheet_status = {}       # sheet -> {status: count} from the last run / workbook
+        self.log_lines = []          # (text, tag) - replayed when the theme changes
         self.ui_queue = queue.Queue()
         self.cancel = threading.Event()
         self.busy = False
+        self._pwd = ""
         self._style()
         self._build()
         self.after(100, self._drain)
@@ -106,233 +91,462 @@ class App(tk.Tk):
         if wb and os.path.exists(wb):
             self.after(200, lambda: self.load_workbook(wb))
 
+    @property
+    def T(self):
+        return THEMES[self.theme]
+
     # ------------------------------------------------------------------ UI
     def _style(self):
+        T = self.T
+        self.configure(bg=T["bg"])
         st = ttk.Style(self)
         try:
             st.theme_use("clam")
         except tk.TclError:
             pass
-        st.configure(".", font=("Segoe UI", 10), background=BG)
-        st.configure("Card.TFrame", background=CARD)
-        st.configure("Card.TLabel", background=CARD)
-        st.configure("Card.TCheckbutton", background=CARD)
-        st.configure("Head.TLabel", background=CARD, foreground=NAVY, font=("Segoe UI", 11, "bold"))
-        st.configure("Muted.TLabel", background=CARD, foreground=MUTED, font=("Segoe UI", 9))
-        st.configure("Treeview", rowheight=26, font=("Segoe UI", 10), fieldbackground=CARD)
-        st.configure("Treeview.Heading", font=("Segoe UI", 9, "bold"), background="#E7ECF4",
-                     foreground=NAVY)
-        st.configure("Accent.TButton", background=TEAL, foreground="white",
-                     font=("Segoe UI", 10, "bold"), padding=(14, 6))
-        st.map("Accent.TButton", background=[("active", "#0B6B73"), ("disabled", "#9CC9CD")])
-        st.configure("Danger.TButton", background=RED, foreground="white",
-                     font=("Segoe UI", 10, "bold"), padding=(14, 6))
-        st.map("Danger.TButton", background=[("active", "#A31F1F"), ("disabled", "#E3A3A3")])
-        st.configure("TButton", padding=(10, 5))
-        st.configure("green.Horizontal.TProgressbar", background=TEAL, troughcolor="#E3E8F0")
-
-    def _card(self, parent, title=None, **pack):
-        f = ttk.Frame(parent, style="Card.TFrame", padding=12)
-        f.pack(**pack)
-        if title:
-            ttk.Label(f, text=title, style="Head.TLabel").pack(anchor="w", pady=(0, 8))
-        return f
+        st.configure(".", font=(FONT, 10), background=T["bg"], foreground=T["text"])
+        # sidebar inputs
+        for name in ("Side.TEntry", "Side.TCombobox"):
+            st.configure(name, fieldbackground=T["field"], foreground=T["side_text"],
+                         insertcolor=T["side_text"], bordercolor=T["field"], lightcolor=T["field"],
+                         darkcolor=T["field"], borderwidth=1, padding=(8, 5),
+                         arrowcolor=T["side_text"], background=T["field"],
+                         selectbackground=T["primary"])
+        st.map("Side.TCombobox", fieldbackground=[("readonly", T["field"])],
+               foreground=[("readonly", T["side_text"])], background=[("readonly", T["field"])])
+        st.map("Side.TEntry", bordercolor=[("focus", T["primary"])])
+        self.option_add("*TCombobox*Listbox.background", T["card"])
+        self.option_add("*TCombobox*Listbox.foreground", T["text"])
+        self.option_add("*TCombobox*Listbox.selectBackground", T["primary"])
+        st.configure("Side.TCheckbutton", background=T["side"], foreground=T["side_text"],
+                     indicatorbackground=T["field"], indicatorforeground=T["primary"],
+                     font=(FONT, 9))
+        st.map("Side.TCheckbutton", background=[("active", T["side"])],
+               indicatorbackground=[("selected", T["field"])])
+        # tables
+        for name in ("Plan.Treeview", "Flat.Treeview"):
+            st.configure(name, background=T["card"], fieldbackground=T["card"],
+                         foreground=T["text"], rowheight=28 if name == "Plan.Treeview" else 24,
+                         borderwidth=0, font=(FONT, 10))
+            st.map(name, background=[("selected", T["select"])],
+                   foreground=[("selected", T["text"])])
+            st.configure(name + ".Heading", background=T["head"], foreground=T["muted"],
+                         font=(FONT_SEMI, 9), relief="flat", borderwidth=0, padding=(6, 6))
+            st.map(name + ".Heading", background=[("active", T["border"])])
+            st.layout(name, [("Treeview.treearea", {"sticky": "nswe"})])
+        st.configure("Vertical.TScrollbar", background=T["head"], troughcolor=T["card"],
+                     bordercolor=T["card"], arrowcolor=T["muted"], lightcolor=T["head"],
+                     darkcolor=T["head"])
+        st.configure("Thin.Horizontal.TProgressbar", background=T["primary"],
+                     troughcolor=T["head"], bordercolor=T["head"], lightcolor=T["primary"],
+                     darkcolor=T["primary"], thickness=8)
+        st.configure("Flat.TNotebook", background=T["card"], borderwidth=0,
+                     tabmargins=(0, 0, 0, 0), bordercolor=T["card"], lightcolor=T["card"],
+                     darkcolor=T["card"])
+        st.configure("Flat.TNotebook.Tab", background=T["card"], foreground=T["muted"],
+                     padding=(16, 7), borderwidth=0, font=(FONT_SEMI, 9), bordercolor=T["card"],
+                     lightcolor=T["card"], darkcolor=T["card"])
+        st.map("Flat.TNotebook.Tab", background=[("selected", T["head"])],
+               foreground=[("selected", T["primary"])])
+        st.configure("Flat.TPanedwindow", background=T["card"])
 
     def _build(self):
-        # header
-        head = tk.Frame(self, bg=NAVY, height=56)
-        head.pack(fill="x")
-        tk.Label(head, text="CUCM Greenfield Deployer", font=("Segoe UI", 16, "bold"), fg="white",
-                 bg=NAVY).pack(side="left", padx=16, pady=10)
-        tk.Label(head, text="Excel-driven configuration over AXL  -  CUCM 8.5 to 15",
-                 font=("Segoe UI", 10), fg="#C9D3E6", bg=NAVY).pack(side="left", pady=14)
-        self.conn_pill = tk.Label(head, text="  Not connected  ", font=("Segoe UI", 10, "bold"),
-                                  fg="white", bg="#7A869A")
-        self.conn_pill.pack(side="right", padx=16)
+        T = self.T
+        root = tk.Frame(self, bg=T["bg"])
+        root.pack(fill="both", expand=True)
+        self.root_frame = root
+        side = tk.Frame(root, bg=T["side"], width=340)
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        main = tk.Frame(root, bg=T["bg"])
+        main.pack(side="left", fill="both", expand=True, padx=18, pady=16)
+        self._build_sidebar(side)
+        self._build_main(main)
 
-        body = tk.Frame(self, bg=BG)
-        body.pack(fill="both", expand=True, padx=12, pady=12)
-        left = tk.Frame(body, bg=BG, width=360)
-        left.pack(side="left", fill="y")
-        left.pack_propagate(False)
-        right = tk.Frame(body, bg=BG)
-        right.pack(side="left", fill="both", expand=True, padx=(12, 0))
+    # -- sidebar --------------------------------------------------------
+    def _side_label(self, parent, text, muted=True, size=9, bold=False):
+        T = self.T
+        return tk.Label(parent, text=text, bg=parent.cget("bg"),
+                        fg=T["side_muted"] if muted else T["side_text"],
+                        font=(FONT_SEMI if bold else FONT, size), anchor="w", justify="left")
 
-        self._build_connection(left)
-        self._build_workbook(left)
-        self._build_options(left)
-        self._build_main(right)
+    def _step(self, parent, number, title):
+        row = tk.Frame(parent, bg=self.T["side"])
+        row.pack(fill="x", padx=20, pady=(18, 8))
+        badge = StepBadge(row, self.T, number)
+        badge.pack(side="left")
+        self._side_label(row, title, muted=False, size=11, bold=True).pack(side="left", padx=10)
+        return badge
 
-    def _build_connection(self, parent):
-        c = self._card(parent, "1  Cluster", fill="x")
+    def _side_button(self, parent, text, icon, cmd, width, side="left", padx=0):
+        b = PillButton(parent, self.T, text, cmd, kind="side", icon=icon, width=width, height=30,
+                       font_size=9)
+        b.pack(side=side, padx=padx)
+        return b
+
+    def _build_sidebar(self, side):
+        T = self.T
+        brand = tk.Frame(side, bg=T["side"])
+        brand.pack(fill="x", padx=20, pady=(20, 4))
+        logo = tk.Canvas(brand, width=42, height=42, bg=T["side"], highlightthickness=0)
+        rounded_rect(logo, 1, 1, 41, 41, 12, fill=T["primary"], outline=T["primary"])
+        logo.create_text(21, 21, text="☎", fill="#FFFFFF", font=("Segoe UI Symbol", 17))
+        logo.pack(side="left")
+        names = tk.Frame(brand, bg=T["side"])
+        names.pack(side="left", padx=12)
+        self._side_label(names, "CUCMProvisioner", muted=False, size=15, bold=True).pack(
+            anchor="w")
+        self._side_label(names, "Excel → CUCM over AXL  ·  8.5 – 15").pack(
+            anchor="w")
+        tk.Frame(side, bg=T["side2"], height=1).pack(fill="x", padx=20, pady=(14, 0))
+
+        # 1 cluster
+        self.step1 = self._step(side, 1, "Cluster")
+        box = tk.Frame(side, bg=T["side"])
+        box.pack(fill="x", padx=20)
         self.v_host = tk.StringVar(value=self.cfg.get("host", ""))
         self.v_user = tk.StringVar(value=self.cfg.get("user", ""))
-        self.v_pwd = tk.StringVar()
+        self.v_pwd = tk.StringVar(value=self._pwd)
         self.v_ver = tk.StringVar(value=self.cfg.get("version", "Auto"))
         self.v_tls = tk.BooleanVar(value=self.cfg.get("verify_tls", False))
-        grid = ttk.Frame(c, style="Card.TFrame")
-        grid.pack(fill="x")
-        for r, (label, w) in enumerate((
-                ("Publisher", ttk.Entry(grid, textvariable=self.v_host)),
-                ("AXL user", ttk.Entry(grid, textvariable=self.v_user)),
-                ("Password", ttk.Entry(grid, textvariable=self.v_pwd, show="•")),
-                ("AXL version", ttk.Combobox(grid, textvariable=self.v_ver, state="readonly",
-                                             values=["Auto"] + AXL_VERSIONS, width=10)))):
-            ttk.Label(grid, text=label, style="Card.TLabel").grid(row=r, column=0, sticky="w",
-                                                                  pady=3, padx=(0, 8))
-            w.grid(row=r, column=1, sticky="we", pady=3)
-        grid.columnconfigure(1, weight=1)
-        ttk.Checkbutton(c, text="Verify TLS certificate", variable=self.v_tls,
-                        style="Card.TCheckbutton").pack(anchor="w", pady=(4, 6))
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x")
-        self.b_connect = ttk.Button(row, text="Connect", style="Accent.TButton", command=self.connect)
+        self._side_label(box, "Publisher (IP / FQDN)").grid(row=0, column=0, columnspan=2,
+                                                           sticky="w")
+        ttk.Entry(box, textvariable=self.v_host, style="Side.TEntry").grid(
+            row=1, column=0, columnspan=2, sticky="we", pady=(2, 8))
+        self._side_label(box, "AXL user").grid(row=2, column=0, sticky="w")
+        self._side_label(box, "Password").grid(row=2, column=1, sticky="w", padx=(8, 0))
+        ttk.Entry(box, textvariable=self.v_user, style="Side.TEntry", width=14).grid(
+            row=3, column=0, sticky="we", pady=(2, 8))
+        ttk.Entry(box, textvariable=self.v_pwd, style="Side.TEntry", show="•",
+                  width=14).grid(row=3, column=1, sticky="we", pady=(2, 8), padx=(8, 0))
+        self._side_label(box, "AXL version").grid(row=4, column=0, sticky="w")
+        ttk.Combobox(box, textvariable=self.v_ver, state="readonly", style="Side.TCombobox",
+                     values=["Auto"] + AXL_VERSIONS, width=10).grid(row=5, column=0, sticky="we",
+                                                                   pady=(2, 4))
+        ttk.Checkbutton(box, text="Verify TLS", variable=self.v_tls,
+                        style="Side.TCheckbutton").grid(row=5, column=1, sticky="w", padx=(8, 0))
+        box.columnconfigure(0, weight=1)
+        box.columnconfigure(1, weight=1)
+        btns = tk.Frame(side, bg=T["side"])
+        btns.pack(fill="x", padx=20, pady=(8, 0))
+        self.b_connect = PillButton(btns, T, "Connect", self.connect, kind="primary",
+                                    icon="⚡", width=145)
         self.b_connect.pack(side="left")
-        self.b_inv = ttk.Button(row, text="Cluster inventory", command=self.refresh_inventory,
-                                state="disabled")
-        self.b_inv.pack(side="left", padx=6)
-        self.lbl_cluster = ttk.Label(c, text="Host may be an IP or FQDN. The AXL user needs the "
-                                             "'Standard AXL API Access' role.",
-                                     style="Muted.TLabel", wraplength=320, justify="left")
-        self.lbl_cluster.pack(anchor="w", pady=(8, 0))
+        self.b_inv = PillButton(btns, T, "Inventory", self.refresh_inventory, kind="side",
+                                icon="≡", width=145)
+        self.b_inv.pack(side="right")
+        self.b_inv.config(state="normal" if self.client else "disabled")
+        self.lbl_cluster = self._side_label(
+            side, self.conn_text or "The AXL user needs the 'Standard AXL API Access' role.")
+        self.lbl_cluster.configure(wraplength=295)
+        self.lbl_cluster.pack(fill="x", padx=20, pady=(8, 0))
+        self.step1.set(bool(self.client))
 
-    def _build_workbook(self, parent):
-        c = self._card(parent, "2  Workbook", fill="x", pady=(12, 0))
+        # 2 workbook
+        self.step2 = self._step(side, 2, "Workbook")
         self.v_wb = tk.StringVar(value="")
-        ttk.Label(c, textvariable=self.v_wb, style="Muted.TLabel", wraplength=320,
-                  justify="left").pack(anchor="w")
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x", pady=(6, 0))
-        ttk.Button(row, text="Open...", command=self.browse).pack(side="left")
-        ttk.Button(row, text="Reload", command=lambda: self.load_workbook(self.v_wb.get())).pack(
-            side="left", padx=4)
-        ttk.Button(row, text="Open in Excel", command=self.open_excel).pack(side="left")
-        row2 = ttk.Frame(c, style="Card.TFrame")
-        row2.pack(fill="x", pady=(6, 0))
-        ttk.Button(row2, text="New blank template", command=lambda: self.new_template(False)).pack(
-            side="left")
-        ttk.Button(row2, text="New sample (Oman)", command=lambda: self.new_template(True)).pack(
-            side="left", padx=4)
+        chip = tk.Frame(side, bg=T["side2"])
+        chip.pack(fill="x", padx=20)
+        self.lbl_wb_name = tk.Label(chip, text="No workbook loaded", bg=T["side2"],
+                                    fg=T["side_text"], font=(FONT_SEMI, 10), anchor="w")
+        self.lbl_wb_name.pack(fill="x", padx=10, pady=(8, 0))
+        self.lbl_wb_dir = tk.Label(chip, text="Open one, or create a template", bg=T["side2"],
+                                   fg=T["side_muted"], font=(FONT, 8), anchor="w",
+                                   justify="left", wraplength=280)
+        self.lbl_wb_dir.pack(fill="x", padx=10, pady=(0, 8))
+        r1 = tk.Frame(side, bg=T["side"])
+        r1.pack(fill="x", padx=20, pady=(8, 0))
+        self._side_button(r1, "Open", "⌂", self.browse, 94)
+        self._side_button(r1, "Reload", "↻", lambda: self.load_workbook(self.v_wb.get()), 94,
+                          padx=8)
+        self._side_button(r1, "Excel", "↗", self.open_excel, 94, side="right")
+        r2 = tk.Frame(side, bg=T["side"])
+        r2.pack(fill="x", padx=20, pady=(8, 0))
+        self._side_button(r2, "Blank template", "+", lambda: self.new_template(False), 145)
+        self._side_button(r2, "Oman sample", "★", lambda: self.new_template(True), 145,
+                          side="right")
 
-    def _build_options(self, parent):
-        c = self._card(parent, "3  Options", fill="x", pady=(12, 0))
+        # 3 options
+        self._step(side, 3, "Options")
         self.v_skip_done = tk.BooleanVar(value=self.cfg.get("skip_done", True))
         self.v_stop = tk.BooleanVar(value=self.cfg.get("stop_on_error", False))
         self.v_inplace = tk.BooleanVar(value=self.cfg.get("in_place", True))
-        for text, var in (("Skip rows already deployed (Status = Success)", self.v_skip_done),
+        opts = tk.Frame(side, bg=T["side"])
+        opts.pack(fill="x", padx=20)
+        for text, var in (("Skip rows already deployed", self.v_skip_done),
                           ("Stop on first error", self.v_stop),
                           ("Write results into the same workbook", self.v_inplace)):
-            ttk.Checkbutton(c, text=text, variable=var, style="Card.TCheckbutton").pack(anchor="w",
-                                                                                      pady=1)
-        ttk.Label(c, text="Unticked: results go to a new *_result_<time>.xlsx copy.",
-                  style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
-        row = ttk.Frame(c, style="Card.TFrame")
-        row.pack(fill="x", pady=(10, 0))
-        ttk.Button(row, text="Rollback workbook", command=self.rollback).pack(side="left")
-        ttk.Button(row, text="Logs folder", command=lambda: self._open_path(LOG_DIR)).pack(
-            side="left", padx=4)
+            ttk.Checkbutton(opts, text=text, variable=var, style="Side.TCheckbutton").pack(
+                anchor="w", pady=2)
+        r3 = tk.Frame(side, bg=T["side"])
+        r3.pack(fill="x", padx=20, pady=(8, 0))
+        self._side_button(r3, "Rollback", "↶", self.rollback, 145)
+        self._side_button(r3, "Logs", "☰", lambda: self._open_path(LOG_DIR), 145,
+                          side="right")
 
-    def _build_main(self, parent):
-        kpis = tk.Frame(parent, bg=BG)
-        kpis.pack(fill="x")
-        self.kpi = {}
-        for key, title, color in (("rows", "Rows in workbook", NAVY), ("pending", "Pending", BLUE),
-                                  ("ok", "Deployed", GREEN), ("exists", "Already existed", AMBER),
-                                  ("failed", "Failed", RED), ("issues", "Validation errors", RED)):
-            k = KpiCard(kpis, title, color)
-            k.pack(side="left", fill="x", expand=True, padx=(0, 8))
-            self.kpi[key] = k
-
-        # actions + progress
-        act = self._card(parent, fill="x", pady=(12, 0))
-        row = ttk.Frame(act, style="Card.TFrame")
+        # footer: author + licence, version, theme
+        foot = tk.Frame(side, bg=T["side"])
+        foot.pack(side="bottom", fill="x", padx=20, pady=16)
+        tk.Frame(foot, bg=T["side2"], height=1).pack(fill="x", pady=(0, 10))
+        self._side_label(foot, COPYRIGHT, size=8).pack(anchor="w")
+        lic = tk.Label(foot, text=f"{__license__}  \u00b7  About", bg=T["side"], fg=T["primary"],
+                       font=(FONT, 8), cursor="hand2", anchor="w")
+        lic.pack(anchor="w", pady=(0, 8))
+        lic.bind("<Button-1>", lambda e: self.show_about())
+        lic.bind("<Enter>", lambda e: lic.config(font=(FONT, 8, "underline")))
+        lic.bind("<Leave>", lambda e: lic.config(font=(FONT, 8)))
+        row = tk.Frame(foot, bg=T["side"])
         row.pack(fill="x")
-        self.b_validate = ttk.Button(row, text="Validate", command=self.validate)
-        self.b_validate.pack(side="left")
-        self.b_dry = ttk.Button(row, text="Dry run", command=lambda: self.start_run(True))
-        self.b_dry.pack(side="left", padx=6)
-        self.b_deploy = ttk.Button(row, text="Deploy to CUCM", style="Accent.TButton",
-                                   command=lambda: self.start_run(False))
-        self.b_deploy.pack(side="left")
-        self.b_stop = ttk.Button(row, text="Stop", style="Danger.TButton", command=self.stop,
-                                 state="disabled")
-        self.b_stop.pack(side="left", padx=6)
-        ttk.Button(row, text="Select all", command=lambda: self.tree.selection_set(
-            self.tree.get_children())).pack(side="right")
-        ttk.Button(row, text="Clear selection", command=lambda: self.tree.selection_remove(
-            self.tree.selection())).pack(side="right", padx=6)
-        self.progress = ttk.Progressbar(act, style="green.Horizontal.TProgressbar", maximum=1)
-        self.progress.pack(fill="x", pady=(10, 2))
-        self.v_now = tk.StringVar(value="Load a workbook to begin.")
-        ttk.Label(act, textvariable=self.v_now, style="Muted.TLabel").pack(anchor="w")
+        self._side_label(row, f"v{__version__}").pack(side="left")
+        dark = self.theme == "dark"
+        self._side_button(row, "Light" if dark else "Dark", "\u2600" if dark else "\u263E",
+                          self.toggle_theme, 96, side="right")
 
-        # sheet table
-        tbl = self._card(parent, "Deployment plan  (select sheets to run only those - none selected "
-                                 "= all)", fill="both", expand=True, pady=(12, 0))
-        cols = ("order", "sheet", "rows", "add", "update", "delete", "ok", "exists", "failed",
-                "cluster", "state")
-        heads = ("#", "Sheet", "Rows", "Add", "Update", "Delete", "Deployed", "Existed", "Failed",
-                 "On CUCM", "State")
-        widths = (36, 230, 60, 55, 65, 60, 75, 70, 60, 75, 160)
-        frame = ttk.Frame(tbl, style="Card.TFrame")
+    # -- main area -------------------------------------------------------
+    def _build_main(self, main):
+        T = self.T
+        top = tk.Frame(main, bg=T["bg"])
+        top.pack(fill="x")
+        tk.Label(top, text="Deployment overview", bg=T["bg"], fg=T["text"],
+                 font=(FONT_SEMI, 18)).pack(side="left")
+        self.conn_pill = tk.Label(top, text="  ●  Not connected  ", bg=T["border"],
+                                  fg=T["muted"], font=(FONT_SEMI, 9), padx=6, pady=5)
+        self.conn_pill.pack(side="right")
+        if self.conn_text:
+            self._show_connected()
+
+        # KPIs + ring
+        stats = tk.Frame(main, bg=T["bg"])
+        stats.pack(fill="x", pady=(14, 0))
+        ring_card = Card(stats, T, width=250, pad=12)
+        ring_card.pack(side="right", fill="y", pady=(0, 12))
+        grid = tk.Frame(stats, bg=T["bg"])
+        grid.pack(side="left", fill="both", expand=True)
+        self.kpi = {}
+        tiles = (("rows", "Rows in workbook", "☰", T["accent"]),
+                 ("pending", "Pending", "◷", T["pending"]),
+                 ("ok", "Deployed", "✓", T["ok"]),
+                 ("exists", "Already existed", "≡", T["warn"]),
+                 ("failed", "Failed", "✕", T["bad"]),
+                 ("issues", "Validation errors", "!", T["bad"]))
+        for i, (key, title, icon, color) in enumerate(tiles):
+            tile = KpiTile(grid, T, title, icon, color)
+            tile.grid(row=i // 3, column=i % 3, sticky="nsew", padx=(0, 12), pady=(0, 12))
+            self.kpi[key] = tile
+        for c in range(3):
+            grid.columnconfigure(c, weight=1, uniform="kpi")
+        rb = ring_card.body
+        tk.Label(rb, text="Completion", bg=ring_card.fill, fg=T["muted"],
+                 font=(FONT_SEMI, 9)).pack(anchor="w")
+        self.ring = ProgressRing(rb, T, size=112)
+        self.ring.pack(pady=(0, 2))
+        legend = tk.Frame(rb, bg=ring_card.fill)
+        legend.pack()
+        for i, (text, color) in enumerate((("Deployed", T["ok"]), ("Existed", T["warn"]),
+                                           ("Failed", T["bad"]), ("Pending", T["pending"]))):
+            cell = tk.Frame(legend, bg=ring_card.fill)
+            cell.grid(row=i // 2, column=i % 2, sticky="w", padx=6)
+            tk.Label(cell, text="●", fg=color, bg=ring_card.fill, font=(FONT, 9)).pack(
+                side="left")
+            tk.Label(cell, text=text, fg=T["muted"], bg=ring_card.fill, font=(FONT, 8)).pack(
+                side="left", padx=(2, 0))
+
+        # actions
+        act = Card(main, T, pad=14)
+        act.pack(fill="x")
+        ab = act.body
+        row = tk.Frame(ab, bg=act.fill)
+        row.pack(fill="x")
+        self.b_validate = PillButton(row, T, "Validate", self.validate, icon="✓")
+        self.b_validate.pack(side="left")
+        self.b_dry = PillButton(row, T, "Dry run", lambda: self.start_run(True), icon="▷")
+        self.b_dry.pack(side="left", padx=8)
+        self.b_deploy = PillButton(row, T, "Deploy to CUCM", lambda: self.start_run(False),
+                                   kind="primary", icon="▲", width=170)
+        self.b_deploy.pack(side="left")
+        self.b_stop = PillButton(row, T, "Stop", self.stop, kind="danger", icon="■")
+        self.b_stop.pack(side="left", padx=8)
+        self.b_stop.config(state="disabled")
+        PillButton(row, T, "Clear selection", lambda: self.tree.selection_remove(
+            self.tree.selection()), kind="ghost", font_size=9).pack(side="right")
+        PillButton(row, T, "Select all", lambda: self.tree.selection_set(
+            self.tree.get_children()), kind="ghost", font_size=9).pack(side="right")
+        self.progress = ttk.Progressbar(ab, style="Thin.Horizontal.TProgressbar", maximum=1)
+        self.progress.pack(fill="x", pady=(12, 4))
+        self.v_now = tk.StringVar(value="Load a workbook to begin.")
+        tk.Label(ab, textvariable=self.v_now, bg=act.fill, fg=T["muted"], font=(FONT, 9),
+                 anchor="w").pack(fill="x")
+
+        # bottom tabs (packed before the plan so the plan takes the remaining space)
+        bottom = Card(main, T, pad=10, height=210).fixed()
+        bottom.pack(side="bottom", fill="x", pady=(12, 0))
+        nb = ttk.Notebook(bottom.body, style="Flat.TNotebook")
+        nb.pack(fill="both", expand=True)
+        self.nb = nb
+        self.log = ScrolledText(nb, height=8, font=("Cascadia Mono", 9), relief="flat", bd=0,
+                                bg=T["log_bg"], fg=T["text"], insertbackground=T["text"],
+                                padx=10, pady=6)
+        self.log.tag_config("ok", foreground=T["ok"])
+        self.log.tag_config("fail", foreground=T["bad"])
+        self.log.tag_config("warn", foreground=T["warn"])
+        self.log.tag_config("head", foreground=T["primary"])
+        nb.add(self.log, text="Activity log")
+
+        issues_f = tk.Frame(nb, bg=T["card"])
+        self.issue_tree = ttk.Treeview(issues_f, columns=("level", "sheet", "row", "msg"),
+                                       show="headings", style="Flat.Treeview")
+        for c, h, w in (("level", "Level", 80), ("sheet", "Sheet", 190), ("row", "Row", 50),
+                        ("msg", "Message", 700)):
+            self.issue_tree.heading(c, text=h, anchor="w")
+            self.issue_tree.column(c, width=w, anchor="w", stretch=c == "msg")
+        self.issue_tree.tag_configure("ERROR", foreground=T["bad"])
+        self.issue_tree.tag_configure("WARN", foreground=T["warn"])
+        self.issue_tree.tag_configure("INFO", foreground=T["muted"])
+        self.issue_tree.pack(fill="both", expand=True)
+        nb.add(issues_f, text="Validation")
+
+        res_f = tk.Frame(nb, bg=T["card"])
+        pane = ttk.PanedWindow(res_f, orient="horizontal", style="Flat.TPanedwindow")
+        pane.pack(fill="both", expand=True)
+        self.res_tree = ttk.Treeview(pane, columns=("status", "sheet", "item", "msg"),
+                                     show="headings", style="Flat.Treeview")
+        for c, h, w in (("status", "Status", 90), ("sheet", "Sheet", 160), ("item", "Item", 180),
+                        ("msg", "Message", 380)):
+            self.res_tree.heading(c, text=h, anchor="w")
+            self.res_tree.column(c, width=w, anchor="w", stretch=c == "msg")
+        for tag, color in (("Failed", T["bad"]), ("Success", T["ok"]), ("Updated", T["ok"]),
+                           ("Deleted", T["ok"]), ("Exists", T["warn"]), ("Validated", T["info"]),
+                           ("Skipped", T["muted"]), ("Not found", T["warn"])):
+            self.res_tree.tag_configure(tag, foreground=color)
+        self.res_tree.bind("<<TreeviewSelect>>", self._show_xml)
+        pane.add(self.res_tree, weight=3)
+        self.xml = ScrolledText(pane, font=("Cascadia Mono", 9), relief="flat", bd=0, width=60,
+                                bg=T["log_bg"], fg=T["text"], insertbackground=T["text"],
+                                padx=10, pady=6)
+        pane.add(self.xml, weight=2)
+        nb.add(res_f, text="Results / AXL XML")
+
+        # deployment plan
+        plan = Card(main, T, pad=14, height=300).fixed()
+        plan.pack(fill="both", expand=True, pady=(12, 0))
+        pb = plan.body
+        hdr = tk.Frame(pb, bg=plan.fill)
+        hdr.pack(fill="x", pady=(0, 8))
+        tk.Label(hdr, text="Deployment plan", bg=plan.fill, fg=T["text"],
+                 font=(FONT_SEMI, 12)).pack(side="left")
+        tk.Label(hdr, text="Select sheets to run only those – none selected runs everything",
+                 bg=plan.fill, fg=T["muted"], font=(FONT, 9)).pack(side="left", padx=12)
+        cols = ("order", "sheet", "rows", "add", "update", "delete", "progress", "ok", "exists",
+                "failed", "cluster", "state")
+        heads = ("#", "Sheet", "Rows", "Add", "Upd", "Del", "Progress", "Deployed", "Existed",
+                 "Failed", "On CUCM", "State")
+        widths = (34, 220, 50, 46, 46, 46, 170, 72, 64, 56, 70, 150)
+        frame = tk.Frame(pb, bg=plan.fill)
         frame.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(frame, columns=cols, show="headings", selectmode="extended",
-                                 height=12)
+                                 style="Plan.Treeview")
         for c, h, w in zip(cols, heads, widths):
-            self.tree.heading(c, text=h)
-            self.tree.column(c, width=w, anchor="w" if c in ("sheet", "state") else "center",
+            left = c in ("sheet", "state", "progress")
+            self.tree.heading(c, text=h, anchor="w" if left else "center")
+            self.tree.column(c, width=w, anchor="w" if left else "center",
                              stretch=c in ("sheet", "state"))
         sb = ttk.Scrollbar(frame, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
-        for tag, color in (("failed", "#FDECEC"), ("ok", "#EAF6EC"), ("empty", "#FAFBFC"),
-                           ("partial", "#FFF7E6")):
-            self.tree.tag_configure(tag, background=color)
-        self.tree.tag_configure("empty", foreground="#9AA3AF")
+        self.tree.tag_configure("failed", background=T["bad_bg"])
+        self.tree.tag_configure("ok", background=T["ok_bg"])
+        self.tree.tag_configure("partial", background=T["warn_bg"])
+        self.tree.tag_configure("stripe", background=T["stripe"])
+        self.tree.tag_configure("empty", foreground=T["faint"])
 
-        # bottom tabs
-        nb = ttk.Notebook(parent)
-        nb.pack(fill="both", expand=True, pady=(12, 0))
-        self.nb = nb
-        self.log = ScrolledText(nb, height=10, font=("Consolas", 9), relief="flat")
-        self.log.tag_config("ok", foreground=GREEN)
-        self.log.tag_config("fail", foreground=RED)
-        self.log.tag_config("warn", foreground=AMBER)
-        nb.add(self.log, text="  Activity log  ")
-
-        issues_f = ttk.Frame(nb)
-        self.issue_tree = ttk.Treeview(issues_f, columns=("level", "sheet", "row", "msg"),
-                                       show="headings", height=8)
-        for c, h, w in (("level", "Level", 70), ("sheet", "Sheet", 190), ("row", "Row", 50),
-                        ("msg", "Message", 700)):
-            self.issue_tree.heading(c, text=h)
-            self.issue_tree.column(c, width=w, anchor="w", stretch=c == "msg")
-        self.issue_tree.tag_configure("ERROR", foreground=RED)
-        self.issue_tree.tag_configure("WARN", foreground=AMBER)
-        self.issue_tree.tag_configure("INFO", foreground=MUTED)
-        self.issue_tree.pack(fill="both", expand=True)
-        nb.add(issues_f, text="  Validation  ")
-
-        res_f = ttk.Frame(nb)
-        pane = ttk.PanedWindow(res_f, orient="horizontal")
-        pane.pack(fill="both", expand=True)
-        self.res_tree = ttk.Treeview(pane, columns=("status", "sheet", "item", "msg"),
-                                     show="headings", height=8)
-        for c, h, w in (("status", "Status", 80), ("sheet", "Sheet", 160), ("item", "Item", 180),
-                        ("msg", "Message", 380)):
-            self.res_tree.heading(c, text=h)
-            self.res_tree.column(c, width=w, anchor="w", stretch=c == "msg")
-        for tag, color in (("Failed", RED), ("Success", GREEN), ("Updated", GREEN),
-                           ("Deleted", GREEN), ("Exists", AMBER), ("Validated", BLUE)):
-            self.res_tree.tag_configure(tag, foreground=color)
-        self.res_tree.bind("<<TreeviewSelect>>", self._show_xml)
-        pane.add(self.res_tree, weight=3)
-        self.xml = ScrolledText(pane, font=("Consolas", 9), relief="flat", width=60)
-        pane.add(self.xml, weight=2)
-        nb.add(res_f, text="  Results / AXL XML  ")
-
+        for text, tag in self.log_lines:
+            self.log.insert("end", text + "\n", tag)
+        self.log.see("end")
         self._refresh_table()
+
+    def show_about(self):
+        """About window: name, version, author and the full MIT licence text."""
+        T = self.T
+        win = tk.Toplevel(self)
+        win.title("About CUCMProvisioner")
+        win.configure(bg=T["card"])
+        win.geometry("560x520")
+        win.transient(self)
+        win.resizable(False, False)
+        ico = os.path.join(HERE, "app.ico")
+        if os.path.exists(ico):
+            try:
+                win.iconbitmap(ico)
+            except tk.TclError:
+                pass
+        head = tk.Frame(win, bg=T["side"])
+        head.pack(fill="x")
+        logo = tk.Canvas(head, width=46, height=46, bg=T["side"], highlightthickness=0)
+        rounded_rect(logo, 1, 1, 45, 45, 13, fill=T["primary"], outline=T["primary"])
+        logo.create_text(23, 23, text="\u260E", fill="#FFFFFF", font=("Segoe UI Symbol", 18))
+        logo.pack(side="left", padx=18, pady=16)
+        names = tk.Frame(head, bg=T["side"])
+        names.pack(side="left")
+        tk.Label(names, text="CUCMProvisioner", bg=T["side"], fg=T["side_text"],
+                 font=(FONT_SEMI, 15)).pack(anchor="w")
+        tk.Label(names, text=f"Version {__version__}  \u00b7  Excel \u2192 CUCM over AXL (8.5 \u2013 15)",
+                 bg=T["side"], fg=T["side_muted"], font=(FONT, 9)).pack(anchor="w")
+        body = tk.Frame(win, bg=T["card"])
+        body.pack(fill="both", expand=True, padx=18, pady=14)
+        tk.Label(body, text=f"Author: {__author__}", bg=T["card"], fg=T["text"],
+                 font=(FONT_SEMI, 10)).pack(anchor="w")
+        tk.Label(body, text=f"Released under the {__license__}", bg=T["card"], fg=T["muted"],
+                 font=(FONT, 9)).pack(anchor="w", pady=(0, 10))
+        text = ScrolledText(body, height=14, font=("Cascadia Mono", 9), relief="flat", bd=0,
+                            bg=T["log_bg"], fg=T["text"], wrap="word", padx=10, pady=8)
+        text.pack(fill="both", expand=True)
+        try:
+            with open(os.path.join(HERE, "LICENSE"), encoding="utf-8") as f:
+                # LICENSE is hard-wrapped at ~78 columns; reflow paragraphs to the window
+                paras = [" ".join(p.split()) for p in f.read().split("\n\n") if p.strip()]
+            text.insert("1.0", "\n\n".join(paras))
+        except OSError:
+            text.insert("1.0", f"{__license__}\n{COPYRIGHT}")
+        text.config(state="disabled")
+        btns = tk.Frame(win, bg=T["card"])
+        btns.pack(fill="x", padx=18, pady=(0, 14))
+        PillButton(btns, T, "Close", win.destroy, kind="primary", width=110).pack(side="right")
+        win.grab_set()
+        win.focus_set()
+
+    def _show_connected(self):
+        self.conn_pill.config(text=f"  ●  {self.conn_text}  ", bg=self.T["ok_bg"],
+                              fg=self.T["ok"])
+
+    def toggle_theme(self):
+        if self.busy:
+            return
+        self._pwd = self.v_pwd.get()
+        self.theme = "dark" if self.theme == "light" else "light"
+        wb = self.v_wb.get()
+        now = self.v_now.get()
+        pos, top = float(self.progress["value"]), float(self.progress["maximum"])
+        self._save_cfg()
+        self.root_frame.destroy()
+        self._style()
+        self._build()
+        self.v_now.set(now)
+        self.progress.config(maximum=top, value=pos)
+        if wb:
+            self._set_workbook_label(wb)
+        self.step2.set(bool(self.data))
+        self._fill_issues()
+        for t in self.tasks:
+            if t.status != "Pending":
+                self.res_tree.insert("", "end", iid=str(id(t)),
+                                     values=(t.status, t.sheet, t.label, t.message),
+                                     tags=(t.status,))
+
+    def _set_workbook_label(self, path):
+        self.v_wb.set(path)
+        self.lbl_wb_name.config(text="▤  " + os.path.basename(path))
+        self.lbl_wb_dir.config(text=os.path.dirname(path))
 
     # ----------------------------------------------------------- helpers
     def write_log(self, text):
@@ -343,6 +557,10 @@ class App(tk.Tk):
             tag = "fail"
         elif text.startswith(("EXST", "SKIP", "MISS")):
             tag = "warn"
+        elif text.startswith("---"):
+            tag = "head"
+        self.log_lines.append((text, tag))
+        del self.log_lines[:-2000]
         self.log.insert("end", text + "\n", tag)
         self.log.see("end")
 
@@ -390,7 +608,7 @@ class App(tk.Tk):
         self.set_busy(False)
         if err is not None:
             self.write_log(f"ERROR: {err}")
-            messagebox.showerror("CUCM Greenfield Deployer", str(err))
+            messagebox.showerror("CUCMProvisioner", str(err))
             return
         if done:
             done(result)
@@ -399,7 +617,8 @@ class App(tk.Tk):
         self.cfg.update(host=self.v_host.get().strip(), user=self.v_user.get().strip(),
                         version=self.v_ver.get(), verify_tls=self.v_tls.get(),
                         workbook=self.v_wb.get(), skip_done=self.v_skip_done.get(),
-                        stop_on_error=self.v_stop.get(), in_place=self.v_inplace.get())
+                        stop_on_error=self.v_stop.get(), in_place=self.v_inplace.get(),
+                        theme=self.theme)
         save_config(self.cfg)
 
     def _open_path(self, path):
@@ -432,7 +651,9 @@ class App(tk.Tk):
         def done(res):
             axl, cucm = res
             self.client = client
-            self.conn_pill.config(text=f"  {host}  |  CUCM {cucm}  |  AXL {axl}  ", bg=GREEN)
+            self.conn_text = f"{host}  \u00b7  CUCM {cucm}  \u00b7  AXL {axl}"
+            self._show_connected()
+            self.step1.set(True)
             self.lbl_cluster.config(text=f"Connected. CUCM {cucm}, using AXL schema {axl}.")
             self.write_log(f"Connected to {host}: CUCM {cucm}, AXL {axl}")
             self.b_inv.config(state="normal")
@@ -459,7 +680,7 @@ class App(tk.Tk):
             self.load_workbook(path)
 
     def new_template(self, sample):
-        name = "CUCM_Greenfield_Sample_Oman.xlsx" if sample else "CUCM_Greenfield.xlsx"
+        name = "CUCMProvisioner_Sample_Oman.xlsx" if sample else "CUCMProvisioner.xlsx"
         path = filedialog.asksaveasfilename(title="Create workbook", defaultextension=".xlsx",
                                             initialfile=name, initialdir=TEMPLATES,
                                             filetypes=[("Excel workbook", "*.xlsx")])
@@ -488,7 +709,13 @@ class App(tk.Tk):
         except Exception as e:
             messagebox.showerror("Workbook", f"Cannot read {path}:\n{e}")
             return
-        self.v_wb.set(path)
+        self._set_workbook_label(path)
+        self.step2.set(True)
+        settings = workbook.read_settings(path)     # Dashboard sheet: publisher / user
+        if not self.v_host.get().strip() and settings.get("CUCM Publisher"):
+            self.v_host.set(settings["CUCM Publisher"])
+        if not self.v_user.get().strip() and settings.get("AXL User"):
+            self.v_user.set(settings["AXL User"])
         self.tasks = []
         self._apply_statuses([])
         self._save_cfg()
@@ -517,27 +744,29 @@ class App(tk.Tk):
             ex, fl = st.get("Exists", 0), st.get("Failed", 0)
             n = len([r for r in rows if r.action != "Skip"])
             inv = self.inventory.get(name, "")
-            state = ""
-            tag = "empty" if not rows else ""
-            if fl:
-                state, tag = f"{fl} failed", "failed"
-            elif rows and ok + ex >= n and n:
-                state, tag = "Done", "ok"
-            elif ok or ex:
-                state, tag = "Partly deployed", "partial"
+            done = min(n, ok + ex)
+            progress = f"{bar(done / n)}  {int(100 * done / n)}%" if n else ""
+            tag = "stripe" if i % 2 == 0 else ""
+            if not rows:
+                state, tag = "", "empty"
+            elif fl:
+                state, tag = f"\u2715  {fl} failed", "failed"
+            elif n and done >= n:
+                state, tag = "\u2713  Done", "ok"
+            elif done:
+                state, tag = "\u25D0  Partly deployed", "partial"
             elif st.get("Validated"):
-                state = "Dry run OK"
-            elif rows:
-                state = "Ready"
+                state = "\u25B7  Dry run OK"
+            else:
+                state = "\u25CB  Ready"
             sh = SHEET_BY_NAME[name]
-            if sh.min_version and self.client and \
-                    tuple(map(int, self.axl_version.split("."))) < tuple(map(int, sh.min_version.split("."))):
-                state = f"Needs CUCM {sh.min_version}+"
+            if sh.min_version and self.client and vkey(self.axl_version) < vkey(sh.min_version):
+                state = f"\u2014  Needs CUCM {sh.min_version}+"
             self.tree.insert("", "end", iid=name, values=(
                 i, name, len(rows) or "", acts["Add"] or "", acts["Update"] or "",
-                acts["Delete"] or "", ok or "", ex or "", fl or "",
+                acts["Delete"] or "", progress, ok or "", ex or "", fl or "",
                 inv if isinstance(inv, int) else ("!" if str(inv).startswith("error") else inv),
-                state), tags=(tag,))
+                state), tags=(tag,) if tag else ())
             tot["rows"] += len(rows)
             tot["ok"] += ok
             tot["exists"] += ex
@@ -549,6 +778,12 @@ class App(tk.Tk):
         for k, v in tot.items():
             self.kpi[k].set(v)
         self.kpi["issues"].set(sum(1 for i in self.issues if i.level == "ERROR"))
+        T = self.T
+        work = tot["ok"] + tot["exists"] + tot["failed"] + tot["pending"]
+        pct = int(round(100 * (tot["ok"] + tot["exists"]) / work)) if work else 0
+        caption = "complete" if work else "no rows yet"
+        self.ring.set([(tot["ok"], T["ok"]), (tot["exists"], T["warn"]),
+                       (tot["failed"], T["bad"]), (tot["pending"], T["pending"])], pct, caption)
 
     # ----------------------------------------------------------- actions
     def _need_workbook(self):
@@ -564,10 +799,7 @@ class App(tk.Tk):
             return []
         dep = Deployer(self.client, version=self.axl_version, log=lambda *_: None)
         self.issues = dep.validate(self.data)
-        self.issue_tree.delete(*self.issue_tree.get_children())
-        for i in self.issues:
-            self.issue_tree.insert("", "end", values=(i.level, i.sheet, i.row or "", i.message),
-                                   tags=(i.level,))
+        self._fill_issues()
         errors = sum(1 for i in self.issues if i.level == "ERROR")
         warns = len(self.issues) - errors
         self.kpi["issues"].set(errors)
@@ -577,6 +809,12 @@ class App(tk.Tk):
         if not quiet:
             self.nb.select(1)
         return self.issues
+
+    def _fill_issues(self):
+        self.issue_tree.delete(*self.issue_tree.get_children())
+        for i in self.issues:
+            self.issue_tree.insert("", "end", values=(i.level, i.sheet, i.row or "", i.message),
+                                   tags=(i.level,))
 
     def start_run(self, dry_run):
         if not self._need_workbook():

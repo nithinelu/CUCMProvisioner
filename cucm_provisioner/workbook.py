@@ -13,12 +13,13 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.formatting.rule import CellIsRule, FormulaRule
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter, quote_sheetname
-from openpyxl.worksheet.datavalidation import DataValidation
+from openpyxl.worksheet.datavalidation import DataValidation, DataValidationList
 
+from . import CREDIT, __version__
 from .objects import ACTIONS, BOOL_CHOICES, DEPLOY_PLAN, SHEET_BY_NAME, SHEETS
+from .schema import get_schema
 
 DONE_STATUSES = ("Success", "Updated", "Deleted", "Exists")
-from .schema import get_schema
 
 HEADER_ROW, HINT_ROW, DATA_ROW = 1, 2, 3
 STATUS_COLS = ["Status", "Message", "Updated"]
@@ -167,6 +168,7 @@ def write_results(path, results, out_path=None):
         ws.cell(excel_row, c_msg, (message or "")[:1000])
         ws.cell(excel_row, c_time, now)
     target = out_path or path
+    apply_validations(wb)
     wb.save(target)
     return target
 
@@ -196,6 +198,7 @@ def make_rollback(path, out_path):
                 count += 1
             else:
                 ws.cell(r, a_col, "Skip")
+    apply_validations(wb)
     wb.save(out_path)
     return count
 
@@ -212,25 +215,10 @@ def _hdr(cell, fill, color="FFFFFF"):
 
 def build_template(path, sample=None):
     """Write a new workbook. sample: {sheet: [{header: value}]} example rows."""
-    schema = get_schema()
     wb = Workbook()
     dash = wb.active
     dash.title = "Dashboard"
-    lists = wb.create_sheet("Lists")
-    list_ranges = {}
-
-    def list_range(key, values):
-        if key in list_ranges:
-            return list_ranges[key]
-        col = len(list_ranges) + 1
-        lists.cell(1, col, key)
-        for i, v in enumerate(values, start=2):
-            lists.cell(i, col, v)
-        letter = get_column_letter(col)
-        ref = f"{quote_sheetname('Lists')}!${letter}$2:${letter}${len(values) + 1}"
-        list_ranges[key] = ref
-        return ref
-
+    wb.create_sheet("Lists")
     status_letters = {}
     for sh in SHEETS:
         ws = wb.create_sheet(sh.name)
@@ -263,31 +251,8 @@ def build_template(path, sample=None):
         ws.column_dimensions[get_column_letter(n + 4)].width = 17
         ws.freeze_panes = "B3"
 
-        # dropdowns
-        last = DATA_ROW + MAX_ROWS
-        dv = DataValidation(type="list", formula1=list_range("Action", ACTIONS), allow_blank=True)
-        dv.add(f"A{DATA_ROW}:A{last}")
-        ws.add_data_validation(dv)
-        for i, f in enumerate(sh.fields, start=2):
-            values = None
-            if f.kind == "bool":
-                values, key = BOOL_CHOICES, "Yes/No"
-            elif f.choices == "enum":
-                enum_path = f.path
-                if sh.kind == "relations" and f.path != "name":
-                    enum_path = f"relatedRegions.relatedRegion.{f.path}"
-                values = schema.enum_for(sh.op("add"), enum_path) if enum_path else None
-                key = f"{sh.obj}.{f.path}"
-            elif isinstance(f.choices, list):
-                values, key = f.choices, f"{sh.obj}.{f.header}"
-            if values:
-                letter = get_column_letter(i)
-                dv = DataValidation(type="list", formula1=list_range(key, values),
-                                    allow_blank=True, showErrorMessage=False)
-                dv.add(f"{letter}{DATA_ROW}:{letter}{last}")
-                ws.add_data_validation(dv)
-
         # status colours
+        last = DATA_ROW + MAX_ROWS
         rng = f"{st_letter}{DATA_ROW}:{st_letter}{last}"
         for text, color in (("Success", "C6EFCE"), ("Updated", "C6EFCE"), ("Deleted", "C6EFCE"),
                             ("Failed", "FFC7CE"), ("Exists", "FFEB9C"), ("Not found", "FFEB9C"),
@@ -306,9 +271,76 @@ def build_template(path, sample=None):
                     ws.cell(r, i, row[f.header])
 
     _build_dashboard(dash, status_letters)
-    lists.sheet_state = "hidden"
+    apply_validations(wb)
     wb.save(path)
     return path
+
+
+def _choices(sh, f, schema):
+    """-> (list key, values) for a column's dropdown, or None."""
+    if f.kind == "bool":
+        return "Yes/No", BOOL_CHOICES
+    if f.choices == "enum" and f.path:
+        path = f.path
+        if sh.kind == "relations" and f.path != "name":
+            path = f"relatedRegions.relatedRegion.{f.path}"
+        values = schema.enum_for(sh.op("add"), path)
+        return (f"{sh.obj}.{f.path}", values) if values else None
+    if isinstance(f.choices, list):
+        return f"{sh.obj}.{f.header}", f.choices
+    return None
+
+
+def apply_validations(wb):
+    """(Re)write the hidden Lists sheet and every dropdown.
+
+    Excel saves cross-sheet list validations in an extension format that
+    openpyxl cannot keep, so a workbook saved by Excel would lose all its
+    dropdowns the first time results are written back. Rebuilding them from
+    the sheet definitions on every save avoids that. Columns are found by
+    header, so moved or extra columns keep working."""
+    schema = get_schema()
+    if "Lists" in wb.sheetnames:
+        idx = wb.sheetnames.index("Lists")
+        wb.remove(wb["Lists"])
+        lists = wb.create_sheet("Lists", idx)
+    else:
+        lists = wb.create_sheet("Lists", 1)
+    refs = {}
+
+    def ref_for(key, values):
+        if key not in refs:
+            col = len(refs) + 1
+            lists.cell(1, col, key)
+            for i, v in enumerate(values, start=2):
+                lists.cell(i, col, v)
+            letter = get_column_letter(col)
+            refs[key] = f"{quote_sheetname('Lists')}!${letter}$2:${letter}${len(values) + 1}"
+        return refs[key]
+
+    last = DATA_ROW + MAX_ROWS
+    for sh in SHEETS:
+        if sh.name not in wb.sheetnames:
+            continue
+        ws = wb[sh.name]
+        ws.data_validations = DataValidationList()
+        for cell in ws[HEADER_ROW]:
+            n = norm(cell.value)
+            if not n:
+                continue
+            if n == "action":
+                choice = ("Action", ACTIONS)
+            else:
+                f = sh.field(str(cell.value))
+                choice = _choices(sh, f, schema) if f else None
+            if not choice:
+                continue
+            key, values = choice
+            dv = DataValidation(type="list", formula1=ref_for(key, values), allow_blank=True,
+                                showErrorMessage=n == "action")
+            dv.add(f"{cell.column_letter}{DATA_ROW}:{cell.column_letter}{last}")
+            ws.add_data_validation(dv)
+    lists.sheet_state = "hidden"
 
 
 def _hint(f):
@@ -328,9 +360,9 @@ def _build_dashboard(ws, status_letters):
     ws.column_dimensions["B"].width = 34
     for col, w in zip("CDEFGHI", (30, 10, 10, 10, 10, 10, 60)):
         ws.column_dimensions[col].width = w
-    t = ws.cell(1, 2, "CUCM Greenfield Deployment Workbook")
+    t = ws.cell(1, 2, "CUCMProvisioner Workbook")
     t.font = Font(bold=True, size=18, color=NAVY)
-    ws.cell(2, 2, "Fill the sheets left to right, then run the CUCM Greenfield Deployer "
+    ws.cell(2, 2, "Fill the sheets left to right, then run the CUCMProvisioner "
                   "(deployer_app.py). Status columns are written back by the tool.").font = \
         Font(italic=True, color="555555")
 
@@ -343,6 +375,8 @@ def _build_dashboard(ws, status_letters):
         c.fill = PatternFill("solid", fgColor="FFF9E6")
     ws.cell(8, 2, "Password is asked by the tool - never stored in this file.").font = \
         Font(italic=True, size=9, color="888888")
+    ws.cell(3, 2, f"CUCMProvisioner v{__version__}  \u00b7  {CREDIT}").font = \
+        Font(size=9, color="1F3864")
 
     top = 10
     heads = ["Sheet (deploy order)", "Configures", "Rows", "Success", "Failed", "Exists",

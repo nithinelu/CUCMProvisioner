@@ -233,13 +233,19 @@ class Deployer:
                     issues.append(Issue("ERROR", sh.name, row.excel_row,
                                         f"unknown Action '{row.action}'"))
                     continue
+                if sh.kind == "relations" and row.action == "Delete":
+                    issues.append(Issue("WARN", sh.name, row.excel_row,
+                                        "Delete is not supported for region relations - "
+                                        "row ignored (set the pair to 'Use System Default')"))
+                    continue
                 if sh.min_version and vkey(self.version) < vkey(sh.min_version):
                     issues.append(Issue("WARN", sh.name, row.excel_row,
                                         f"needs CUCM {sh.min_version}+ - will be skipped"))
                 for f in sh.fields:
                     raw = row.cells.get(f.header)
+                    needed = f.key or sh.kind == "relations"     # what Update must have
                     if f.req and raw is None and f.default is None and row.action != "Delete" \
-                            and not (row.action == "Update" and not f.key):
+                            and not (row.action == "Update" and not needed):
                         issues.append(Issue("ERROR", sh.name, row.excel_row,
                                             f"'{f.header}' is required"))
                     if raw is None:

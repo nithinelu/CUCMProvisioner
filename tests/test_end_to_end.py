@@ -9,10 +9,10 @@ import tempfile
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from cucm_deployer import workbook                        # noqa: E402
-from cucm_deployer.axl_client import AXLClient             # noqa: E402
-from cucm_deployer.engine import Deployer, results_for_workbook  # noqa: E402
-from cucm_deployer.sample import SAMPLE                    # noqa: E402
+from cucm_provisioner import workbook                        # noqa: E402
+from cucm_provisioner.axl_client import AXLClient             # noqa: E402
+from cucm_provisioner.engine import Deployer, results_for_workbook  # noqa: E402
+from cucm_provisioner.sample import SAMPLE                    # noqa: E402
 import fake_axl                                            # noqa: E402
 
 

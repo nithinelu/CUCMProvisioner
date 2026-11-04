@@ -1,5 +1,5 @@
 @echo off
-rem Launch CUCM Greenfield Deployer (no console window).
+rem Launch CUCMProvisioner (no console window).
 rem Uses the real Python directly, because the bare "pythonw" on PATH can be the
 rem Microsoft Store stub ("Python was not found").
 cd /d "%~dp0"

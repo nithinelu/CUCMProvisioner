@@ -26,10 +26,11 @@ AXL_VERSIONS = ["15.0", "14.0", "12.5", "12.0", "11.5", "11.0", "10.5", "10.0", 
 class AXLError(Exception):
     """AXL SOAP fault or transport problem, with a readable message."""
 
-    def __init__(self, message, code=None, operation=None):
+    def __init__(self, message, code=None, operation=None, transport=False):
         super().__init__(message)
         self.code = code
         self.operation = operation
+        self.transport = transport      # never reached CUCM (DNS, TCP, TLS)
 
     @property
     def is_duplicate(self):
@@ -132,7 +133,14 @@ class AXLClient:
         if self.host.startswith(("http://", "https://")):
             self.url = self.host.rstrip("/") + "/axl/"
         else:
-            self.url = f"https://{self.host}:{int(port)}/axl/"
+            host = self.host
+            if host.count(":") == 1:                # "10.1.1.10:8443"
+                host, port = host.split(":")
+            elif host.startswith("[") and "]:" in host:   # "[2001:db8::5]:8443"
+                host, port = host.rsplit(":", 1)
+            elif host.count(":") > 1:               # bare IPv6
+                host = f"[{host}]"
+            self.url = f"https://{host}:{int(port)}/axl/"
         self.session = requests.Session()
         self.session.auth = (username, password)
         self.session.verify = verify_tls
@@ -161,12 +169,15 @@ class AXLClient:
             "SOAPAction": f'"CUCM:DB ver={self.version} {operation}"',
         }
         try:
-            r = self.session.post(self.url, data=payload, headers=headers, timeout=self.timeout)
+            # short connect timeout: a wrong address fails in seconds, not minutes
+            r = self.session.post(self.url, data=payload, headers=headers,
+                                  timeout=(10, self.timeout))
         except requests.exceptions.SSLError as e:
             raise AXLError(f"TLS error talking to {self.host}: {e}. "
-                           "Untick 'Verify certificate' or install the CUCM CA.", operation=operation)
+                           "Untick 'Verify TLS' or install the CUCM CA.", operation=operation,
+                           transport=True)
         except requests.exceptions.RequestException as e:
-            raise AXLError(f"Cannot reach {self.url}: {e}", operation=operation)
+            raise AXLError(f"Cannot reach {self.url}: {e}", operation=operation, transport=True)
         self.last_response = r.text
         if r.status_code == 401:
             raise AXLError("Authentication failed (HTTP 401). Check the AXL user/password and "
@@ -213,7 +224,7 @@ class AXLClient:
             try:
                 cucm = self.get_version()
             except AXLError as e:
-                if e.code == 401:
+                if e.code == 401 or e.transport:
                     raise
                 errors.append(f"{v}: {e}")
                 continue

@@ -1,4 +1,6 @@
-# CUCM Greenfield Deployer
+# CUCMProvisioner
+
+**Excel-driven CUCM build automation.**
 
 Configure a complete Cisco Unified Communications Manager (CUCM) build from one Excel
 workbook. Fill in the sheets, then click **Validate → Dry run → Deploy** in the dashboard.
@@ -6,6 +8,10 @@ The tool talks to CUCM over AXL (SOAP) and works with **every CUCM release from 
 It detects the AXL version for you.
 
 ![dashboard](docs/dashboard.png)
+
+The dashboard has a light and a dark theme. Switch with the button at the bottom of the sidebar.
+
+![dashboard, dark theme](docs/dashboard_dark.png)
 
 ## What it configures (deploy order)
 
@@ -39,11 +45,11 @@ setup.bat
 After that, use **run_app.bat** or the shortcut to start the app.
 
 1. **Cluster**: enter the publisher, an AXL user (needs the *Standard AXL API Access* role) and
-   the password, then click **Connect**. Leave the AXL version on *Auto*. The header shows the
-   CUCM version and the AXL schema in use. **Cluster inventory** shows how many of each object
-   already exist.
-2. **Workbook**: click **New blank template** or **New sample (Oman)**, fill it in Excel, then
-   click **Reload**.
+   the password, then click **Connect**. Leave the AXL version on *Auto*. The top-right badge
+   shows the CUCM version and the AXL schema in use. **Inventory** shows how many of each object
+   already exist (the *On CUCM* column).
+2. **Workbook**: click **Blank template** or **Oman sample**, fill it in Excel, then click
+   **Reload**.
 3. Click **Validate**. It checks required columns, Yes/No and number cells, AXL enum values,
    duplicate rows, and references to objects that are not in the workbook.
 4. Click **Dry run**. It builds every AXL request without sending anything. The XML is shown in
@@ -73,7 +79,7 @@ To run only some sheets, select them in the plan table. If you select nothing, e
 ## How it works with every CUCM version
 
 The old script needed `schema/<version>/AXLAPI.wsdl`, which was never included in the
-repository. This tool needs no WSDL. `cucm_deployer/axl_schema.json` is generated from Cisco's
+repository. This tool needs no WSDL. `cucm_provisioner/axl_schema.json` is generated from Cisco's
 AXL XSDs for 8.5, 9.1, 10.0, 10.5, 11.0, 11.5, 12.0 and 12.5, and for each version it records:
 
 * the **element order** CUCM expects (it differs between releases, e.g. `css/name` is first on 9.x
@@ -129,17 +135,16 @@ security profiles (the built-in ones are used), certificates, and service parame
 | File | Purpose |
 |------|---------|
 | `deployer_app.py` | Dashboard (Tkinter) |
+| `ui_widgets.py` | Dashboard look: themes, rounded cards, pill buttons, KPI tiles, progress ring |
 | `deploy_cli.py` | Same engine from the command line |
-| `cucm_deployer/objects.py` | Sheet ↔ AXL mapping, deploy order |
-| `cucm_deployer/engine.py` | Validation, planning, running, logging |
-| `cucm_deployer/axl_client.py` | WSDL-less AXL SOAP client, version detection |
-| `cucm_deployer/schema.py` + `axl_schema.json` | Per-version element order, defaults, enums |
-| `cucm_deployer/workbook.py` | Template, reading, results, rollback |
+| `cucm_provisioner/objects.py` | Sheet ↔ AXL mapping, deploy order |
+| `cucm_provisioner/engine.py` | Validation, planning, running, logging |
+| `cucm_provisioner/axl_client.py` | WSDL-less AXL SOAP client, version detection |
+| `cucm_provisioner/schema.py` + `axl_schema.json` | Per-version element order, defaults, enums |
+| `cucm_provisioner/workbook.py` | Template, reading, results, rollback |
 | `templates/` | Blank template and Oman sample |
 | `tools/build_schema_map.py` | Regenerates `axl_schema.json` from AXL XSDs |
 | `logs/` | Full request and response XML for every failed call |
-
-
 
 ## License
 

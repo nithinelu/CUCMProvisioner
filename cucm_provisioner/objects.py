@@ -77,16 +77,29 @@ def line_group_members(body, value, ctx):
 
 
 def sip_destinations(body, value, ctx):
-    """'10.1.1.1:5060;10.1.1.2' -> destinations (port defaults to 5060)."""
+    """'10.1.1.1:5060;10.1.1.2;[2001:db8::10]:5060' -> destinations (port defaults to 5060).
+    IPv6 addresses go in [brackets] when a port is given."""
     out = []
     for i, entry in enumerate(items(value)):
-        host, port = (entry.split(":") + ["5060"])[:2] if entry.count(":") <= 1 else (entry, "5060")
-        out.append({"addressIpv4": host.strip(), "port": port.strip() or "5060",
-                    "sortOrder": str(i + 1)})
+        port = "5060"
+        if entry.startswith("["):                       # [IPv6]:port
+            host, _, rest = entry[1:].partition("]")
+            port = rest.lstrip(":") or port
+        elif entry.count(":") == 1:                     # IPv4 / FQDN : port
+            host, port = entry.split(":")
+        else:                                           # bare IPv4 / FQDN / IPv6
+            host = entry
+        dest = {"addressIpv6" if ":" in host else "addressIpv4": host.strip(),
+                "port": port.strip() or "5060", "sortOrder": str(i + 1)}
+        out.append(dest)
     if vkey(ctx["version"]) < (9, 0):             # 8.5: one destination only
         if out:
-            body["destinationAddress"] = out[0]["addressIpv4"]
-            body["destinationport"] = out[0]["port"]
+            first = out[0]
+            if "addressIpv6" in first:
+                body["destinationAddressIpv6"] = first["addressIpv6"]
+            else:
+                body["destinationAddress"] = first["addressIpv4"]
+            body["destinationport"] = first["port"]
         return
     body["destinations"] = {"destination": out}
 
@@ -376,7 +389,8 @@ SHEETS = [
           width=28),
         F("SIP Profile", "sipProfileName", req=True, default="Standard SIP Profile"),
         F("Destinations", None, req=True, build=sip_destinations,
-          hint="ip:port ; separated, e.g. 10.10.1.1:5060;10.10.1.2:5060", width=34),
+          hint="ip:port ; separated, e.g. 10.10.1.1:5060;10.10.1.2:5060 ([v6]:port)",
+          width=34),
         F("Run On All Active Nodes", "runOnEveryNode", kind=Y, default="Yes"),
         F("Media Termination Point Required", "mtpRequired", kind=Y, default="No"),
         F("DTMF Signaling", "dtmfSignalingMethod", default="No Preference", choices="enum"),
