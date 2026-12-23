@@ -1,6 +1,6 @@
 """CUCMProvisioner - Excel-driven CUCM configuration over AXL."""
 
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 __app_name__ = "CUCMProvisioner"
 __author__ = "Nithin Eluvathingal"
 __license__ = "MIT License"
