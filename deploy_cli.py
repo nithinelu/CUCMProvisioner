@@ -7,6 +7,7 @@
                                [--version auto] [--sheets "Partitions,Calling Search Spaces"]
                                [--stop-on-error] [--redo] [--in-place]
     py deploy_cli.py inventory --host 10.1.1.10 --user axladmin
+    py deploy_cli.py answer-files CUCMProvisioner.xlsx [--out folder] [--add-sheets]
     py deploy_cli.py rollback  CUCMProvisioner_result_xxx.xlsx
 """
 
@@ -15,10 +16,11 @@ import getpass
 import os
 import sys
 
-from cucm_provisioner import CREDIT_ASCII, __version__, workbook
+from cucm_provisioner import CREDIT_ASCII, __version__, answer_files, workbook
 from cucm_provisioner.axl_client import AXLClient, AXLError
 from cucm_provisioner.engine import Deployer, results_for_workbook
 from cucm_provisioner.sample import SAMPLE
+from cucm_provisioner.schema import get_schema
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LOG_DIR = os.path.join(HERE, "logs")
@@ -34,12 +36,47 @@ def connect(args):
     return client
 
 
+def make_answer_files(args):
+    if args.add_sheets:
+        workbook.add_install_sheets(args.workbook)
+        print("Install sheets are in", args.workbook)
+        return 0
+    install = workbook.read_install(args.workbook)
+    if install is None:
+        print("No install sheets in this workbook - run again with --add-sheets first.")
+        return 1
+    settings, nodes = install
+    problems = answer_files.validate(settings, nodes, get_schema().enums.get("XTimeZone") or ())
+    for p in problems:
+        print("[ERROR]", p)
+    if problems:
+        return 1
+    passwords = {}
+    for key, text in (("os", "OS administrator"), ("security", "Security"),
+                      ("app", "Application user")):
+        first = getpass.getpass(f"{text} password: ")
+        problem = answer_files.password_problem(first, settings["Version"])
+        if not problem and getpass.getpass("  confirm: ") != first:
+            problem = "does not match its confirmation"
+        if problem:
+            print(f"{text} password {problem}.")
+            return 1
+        passwords[key] = first
+    folder = args.out or os.path.splitext(args.workbook)[0] + "_answer_files"
+    files = answer_files.build(settings, nodes, passwords)
+    answer_files.write(files, folder)
+    for rel, _ in files:
+        print("  ", os.path.join(folder, rel))
+    print("Keep these files private: the passwords in them can be reversed.")
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="CUCMProvisioner - Excel-driven CUCM configuration over AXL",
                                  epilog=CREDIT_ASCII)
     ap.add_argument("--about", action="version", version=f"CUCMProvisioner {__version__}  {CREDIT_ASCII}")
     ap.add_argument("command", choices=["template", "validate", "dry-run", "deploy", "inventory",
-                                        "rollback"])
+                                        "answer-files", "rollback"])
     ap.add_argument("workbook", nargs="?")
     ap.add_argument("--host")
     ap.add_argument("--user")
@@ -50,6 +87,9 @@ def main():
     ap.add_argument("--in-place", action="store_true", help="write results into the same workbook")
     ap.add_argument("--verify-tls", action="store_true")
     ap.add_argument("--sample", action="store_true", help="template: include the Oman example rows")
+    ap.add_argument("--out", help="answer-files: output folder")
+    ap.add_argument("--add-sheets", action="store_true",
+                    help="answer-files: add the install sheets to an existing workbook")
     args = ap.parse_args()
 
     if args.command == "template":
@@ -68,6 +108,9 @@ def main():
         ap.error("workbook path is required")
     if not os.path.exists(args.workbook):
         ap.error(f"workbook not found: {args.workbook}")
+
+    if args.command == "answer-files":
+        return make_answer_files(args)
 
     if args.command == "rollback":
         base, ext = os.path.splitext(args.workbook)

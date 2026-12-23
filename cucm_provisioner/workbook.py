@@ -16,6 +16,7 @@ from openpyxl.utils import get_column_letter, quote_sheetname
 from openpyxl.worksheet.datavalidation import DataValidation, DataValidationList
 
 from . import CREDIT, __version__
+from . import answer_files as af
 from .objects import ACTIONS, BOOL_CHOICES, DEPLOY_PLAN, SHEET_BY_NAME, SHEETS
 from .schema import get_schema
 
@@ -271,9 +272,86 @@ def build_template(path, sample=None):
                     ws.cell(r, i, row[f.header])
 
     _build_dashboard(dash, status_letters)
+    _build_install_sheets(wb, sample is not None)
     apply_validations(wb)
     wb.save(path)
     return path
+
+
+# --------------------------------------------------------------------------
+# install sheets (answer files)
+# --------------------------------------------------------------------------
+def _build_install_sheets(wb, sample=False):
+    """Add 'Install Settings' and 'Install Nodes' behind the Dashboard if missing."""
+    pos = wb.sheetnames.index("Dashboard") + 1 if "Dashboard" in wb.sheetnames else 0
+    if af.SETTINGS_SHEET not in wb.sheetnames:
+        ws = wb.create_sheet(af.SETTINGS_SHEET, pos)
+        for c, (h, w) in enumerate((("Setting", 28), ("Value", 34), ("Notes", 70)), start=1):
+            _hdr(ws.cell(1, c, h), NAVY)
+            ws.column_dimensions[get_column_letter(c)].width = w
+        for r, (name, default, note) in enumerate(af.SETTINGS, start=2):
+            ws.cell(r, 1, name).font = Font(bold=True)
+            cell = ws.cell(r, 2, (af.SAMPLE_SETTINGS.get(name) if sample else None) or default)
+            cell.number_format = "@"
+            cell.fill = PatternFill("solid", fgColor="FFF9E6")
+            cell.border = BORDER
+            ws.cell(r, 3, note).font = Font(italic=True, color="666666", size=9)
+        ws.cell(len(af.SETTINGS) + 3, 1, "Passwords are asked by the tool - never type them "
+                                         "here.").font = Font(italic=True, color="9C2A2A")
+        ws.freeze_panes = "A2"
+    if af.NODES_SHEET not in wb.sheetnames:
+        ws = wb.create_sheet(af.NODES_SHEET, wb.sheetnames.index(af.SETTINGS_SHEET) + 1)
+        for c, (h, w, hint) in enumerate(af.NODE_COLUMNS, start=1):
+            _hdr(ws.cell(HEADER_ROW, c, h), RED if c <= 5 else NAVY)
+            hc = ws.cell(HINT_ROW, c, hint)
+            hc.font = Font(italic=True, color="666666", size=9)
+            hc.alignment = Alignment(wrap_text=True, vertical="top")
+            hc.fill = PatternFill("solid", fgColor="F2F4F8")
+            ws.column_dimensions[get_column_letter(c)].width = w
+        ws.row_dimensions[HINT_ROW].height = 42
+        ws.freeze_panes = "C3"
+        for r, row in enumerate(af.SAMPLE_NODES if sample else [], start=DATA_ROW):
+            for c, (h, _, _) in enumerate(af.NODE_COLUMNS, start=1):
+                ws.cell(r, c, row.get(h))
+
+
+def add_install_sheets(path):
+    """Add the install sheets to an existing workbook; everything else is kept."""
+    wb = load_workbook(path)
+    _build_install_sheets(wb)
+    apply_validations(wb)
+    wb.save(path)
+
+
+def read_install(path):
+    """-> (settings, nodes) from the install sheets, or None when they are missing."""
+    wb = load_workbook(path, data_only=True)
+    if af.SETTINGS_SHEET not in wb.sheetnames or af.NODES_SHEET not in wb.sheetnames:
+        return None
+
+    def text(v):
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return "" if v is None else str(v).strip()
+
+    known = {name.lower(): name for name, _, _ in af.SETTINGS}
+    settings = {name: "" for name in known.values()}
+    for row in wb[af.SETTINGS_SHEET].iter_rows(min_row=2, max_col=2, values_only=True):
+        name = known.get(text(row[0]).lower())
+        if name:
+            settings[name] = text(row[1]) if len(row) > 1 else ""
+    settings["Certificate Country"] = settings["Certificate Country"].upper()
+
+    ws = wb[af.NODES_SHEET]
+    columns = {name.lower(): name for name, _, _ in af.NODE_COLUMNS}
+    heads = [columns.get(norm(c.value)) for c in ws[HEADER_ROW]]
+    nodes = []
+    for r, values in enumerate(ws.iter_rows(min_row=DATA_ROW, values_only=True), start=DATA_ROW):
+        node = {h: text(v) for h, v in zip(heads, values) if h}
+        if any(node.values()):
+            node["_row"] = r
+            nodes.append(node)
+    return settings, nodes
 
 
 def _choices(sh, f, schema):
@@ -340,6 +418,32 @@ def apply_validations(wb):
                                 showErrorMessage=n == "action")
             dv.add(f"{cell.column_letter}{DATA_ROW}:{cell.column_letter}{last}")
             ws.add_data_validation(dv)
+
+    def dropdown(ws, key, values, cells):
+        dv = DataValidation(type="list", formula1=ref_for(key, values), allow_blank=True,
+                            showErrorMessage=False)
+        dv.add(cells)
+        ws.add_data_validation(dv)
+
+    if af.SETTINGS_SHEET in wb.sheetnames:
+        ws = wb[af.SETTINGS_SHEET]
+        ws.data_validations = DataValidationList()
+        for row in ws.iter_rows(min_row=2, max_col=1):
+            if norm(row[0].value) == "version":
+                dropdown(ws, "Install.Version", af.VERSIONS, f"B{row[0].row}")
+    if af.NODES_SHEET in wb.sheetnames:
+        ws = wb[af.NODES_SHEET]
+        ws.data_validations = DataValidationList()
+        lists_by_header = {
+            "role": ("Install.Role", list(af.ROLES)), "dhcp": ("Yes/No", BOOL_CHOICES),
+            "time zone": ("Install.TimeZone", schema.enums.get("XTimeZone") or ["Asia/Muscat"]),
+            "nic speed": ("Install.Speed", ["10", "100"]),
+            "nic duplex": ("Install.Duplex", ["Half", "Full"])}
+        for cell in ws[HEADER_ROW]:
+            if norm(cell.value) in lists_by_header:
+                key, values = lists_by_header[norm(cell.value)]
+                dropdown(ws, key, values,
+                         f"{cell.column_letter}{DATA_ROW}:{cell.column_letter}{DATA_ROW + 200}")
     lists.sheet_state = "hidden"
 
 
@@ -429,6 +533,7 @@ def _build_dashboard(ws, status_letters):
         "Any AXL field can be added as an extra column named 'axl:<path>', "
         "e.g. 'axl:callForwardAll.destination'.",
         "Deletes run first, in reverse order. Re-running skips rows already marked Success.",
+        "New servers: fill 'Install Settings' and 'Install Nodes', then use 'Install answer files'.",
         "Use 'Rollback workbook' in the tool to create a file that deletes what was added.",
     ]
     for tip in tips:

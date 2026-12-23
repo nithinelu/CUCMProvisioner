@@ -5,3 +5,4 @@ logs/
 templates/*_result_*.xlsx
 templates/*_ROLLBACK.xlsx
 ~$*.xlsx
+*_answer_files/

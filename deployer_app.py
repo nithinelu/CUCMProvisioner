@@ -16,12 +16,13 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter.scrolledtext import ScrolledText
 
-from cucm_provisioner import COPYRIGHT, __author__, __license__, __version__, workbook
+from cucm_provisioner import COPYRIGHT, __author__, __license__, __version__
+from cucm_provisioner import answer_files, workbook
 from cucm_provisioner.axl_client import AXL_VERSIONS, AXLClient
 from cucm_provisioner.engine import Deployer, results_for_workbook
 from cucm_provisioner.objects import DEPLOY_PLAN, SHEET_BY_NAME
 from cucm_provisioner.sample import SAMPLE
-from cucm_provisioner.schema import vkey
+from cucm_provisioner.schema import get_schema, vkey
 from ui_widgets import (FONT, FONT_SEMI, THEMES, Card, KpiTile, PillButton, ProgressRing,
                         StepBadge, bar, rounded_rect)
 
@@ -312,6 +313,8 @@ class App(tk.Tk):
         self.conn_pill = tk.Label(top, text="  ●  Not connected  ", bg=T["border"],
                                   fg=T["muted"], font=(FONT_SEMI, 9), padx=6, pady=5)
         self.conn_pill.pack(side="right")
+        PillButton(top, T, "Install answer files", self.show_answer_files, icon="\u2338",
+                   font_size=9, height=30).pack(side="right", padx=10)
         if self.conn_text:
             self._show_connected()
 
@@ -464,6 +467,35 @@ class App(tk.Tk):
             self.log.insert("end", text + "\n", tag)
         self.log.see("end")
         self._refresh_table()
+
+    def show_answer_files(self):
+        """Day-0 step: platformConfig.xml / clusterConfig.xml for unattended installs."""
+        path = self.v_wb.get()
+        if not path or not os.path.exists(path):
+            messagebox.showinfo("Install answer files", "Open or create a workbook first.")
+            return
+        try:
+            install = workbook.read_install(path)
+            if install is None:
+                if not messagebox.askyesno(
+                        "Install answer files",
+                        "This workbook has no install sheets yet.\n\nAdd 'Install Settings' and "
+                        "'Install Nodes' to it now? Nothing else in it is changed."):
+                    return
+                workbook.add_install_sheets(path)
+                self.write_log("Added the install sheets to the workbook")
+                if messagebox.askyesno("Install answer files", "Sheets added. Fill them in, save, "
+                                       "then click 'Install answer files' again.\n\nOpen the "
+                                       "workbook in Excel now?"):
+                    self.open_excel()
+                return
+        except PermissionError:
+            messagebox.showerror("Install answer files", "Close the workbook in Excel first.")
+            return
+        except Exception as e:
+            messagebox.showerror("Install answer files", f"Cannot read {path}:\n{e}")
+            return
+        AnswerFilesWindow(self, path, *install)
 
     def show_about(self):
         """About window: name, version, author and the full MIT licence text."""
@@ -945,6 +977,126 @@ class App(tk.Tk):
                                            f"{out}\n\nLoad it now? (Review, then Deploy to remove "
                                            f"them.)"):
             self.load_workbook(out)
+
+
+class AnswerFilesWindow(tk.Toplevel):
+    """Checks the install sheets, asks for the passwords and writes the files."""
+
+    PASSWORDS = (("os", "OS administrator"), ("security", "Security (cluster)"),
+                 ("app", "Application user"))
+
+    def __init__(self, app, path, settings, nodes):
+        super().__init__(app)
+        self.app, self.path, self.settings, self.nodes = app, path, settings, nodes
+        T = self.T = app.T
+        self.title("Install answer files")
+        self.configure(bg=T["card"])
+        self.geometry("760x640")
+        self.minsize(700, 560)
+        self.transient(app)
+        ico = os.path.join(HERE, "app.ico")
+        if os.path.exists(ico):
+            try:
+                self.iconbitmap(ico)
+            except tk.TclError:
+                pass
+        body = tk.Frame(self, bg=T["card"])
+        body.pack(fill="both", expand=True, padx=20, pady=16)
+        self._label(body, "Install answer files", 15, True).pack(anchor="w")
+        self._label(body, "Creates platformConfig.xml for every node and clusterConfig.xml for each "
+                          f"publisher, for a touchless install of version "
+                          f"{settings.get('Version') or '?'}.", 9, muted=True).pack(
+            anchor="w", pady=(0, 10))
+
+        bottom = tk.Frame(body, bg=T["card"])
+        bottom.pack(side="bottom", fill="x", pady=(12, 0))
+        self.b_generate = PillButton(bottom, T, "Generate files", self.generate, kind="primary",
+                                     icon="\u2713", width=170)
+        self.b_generate.pack(side="right")
+        PillButton(bottom, T, "Close", self.destroy, width=100).pack(side="right", padx=8)
+        warn = self._label(body, "The files hold your passwords in a form that can be reversed. "
+                                 "Keep them private and delete them after the install.", 9)
+        warn.configure(fg=T["warn"])
+        warn.pack(side="bottom", anchor="w", pady=(10, 0))
+
+        form = tk.Frame(body, bg=T["card"])
+        form.pack(side="bottom", fill="x", pady=(12, 0))
+        self._label(form, "Passwords", 10, True).grid(row=0, column=0, sticky="w")
+        self._label(form, "Enter", 9, muted=True).grid(row=0, column=1, sticky="w")
+        self._label(form, "Confirm", 9, muted=True).grid(row=0, column=2, sticky="w", padx=(10, 0))
+        self.vars = {}
+        for r, (key, text) in enumerate(self.PASSWORDS, start=1):
+            self._label(form, text, 9).grid(row=r, column=0, sticky="w", padx=(0, 12), pady=3)
+            pair = []
+            for c in (1, 2):
+                v = tk.StringVar()
+                tk.Entry(form, textvariable=v, show="\u2022", bg=T["head"], fg=T["text"],
+                         insertbackground=T["text"], relief="flat", font=(FONT, 10)).grid(
+                    row=r, column=c, sticky="we", ipady=5, pady=3, padx=(10 if c == 2 else 0, 0))
+                pair.append(v)
+            self.vars[key] = pair
+        form.columnconfigure(1, weight=1)
+        form.columnconfigure(2, weight=1)
+
+        problems = answer_files.validate(settings, nodes,
+                                         get_schema().enums.get("XTimeZone") or ())
+        columns = (("problem", "Fix these in the workbook, save it, then open this window again",
+                    700),) if problems else (("role", "Role", 200), ("host", "Host name", 170),
+                                             ("ip", "IP address", 130), ("files", "Files", 200))
+        tree = ttk.Treeview(body, columns=[c[0] for c in columns], show="headings",
+                            style="Flat.Treeview")
+        for c, h, w in columns:
+            tree.heading(c, text=h, anchor="w")
+            tree.column(c, width=w, anchor="w")
+        tree.pack(fill="both", expand=True)
+        if problems:
+            tree.tag_configure("bad", foreground=T["bad"])
+            for p in problems:
+                tree.insert("", "end", values=(p,), tags=("bad",))
+            self.b_generate.config(state="disabled")
+        for n in [] if problems else nodes:
+            pub = answer_files.ROLES[n["Role"]][2]
+            tree.insert("", "end", values=(n["Role"], n["Host Name"], n["IP Address"] or "DHCP",
+                                           "platformConfig" + (" + clusterConfig" if pub else "")))
+        self.problems = problems
+        self.grab_set()
+        self.focus_set()
+
+    def _label(self, parent, text, size, bold=False, muted=False):
+        return tk.Label(parent, text=text, bg=self.T["card"],
+                        fg=self.T["muted"] if muted else self.T["text"],
+                        font=(FONT_SEMI if bold else FONT, size), justify="left", wraplength=700)
+
+    def generate(self):
+        passwords = {}
+        for key, text in self.PASSWORDS:
+            first, second = (v.get() for v in self.vars[key])
+            problem = answer_files.password_problem(first, self.settings["Version"])
+            if not problem and first != second:
+                problem = "does not match its confirmation"
+            if problem:
+                messagebox.showwarning("Passwords", f"{text} password {problem}.", parent=self)
+                return
+            passwords[key] = first
+        base = filedialog.askdirectory(title="Save the answer files in", parent=self,
+                                       initialdir=os.path.dirname(self.path))
+        if not base:
+            return
+        name = os.path.splitext(os.path.basename(self.path))[0]
+        folder = os.path.join(base, f"{name}_answer_files")
+        if os.path.exists(folder) and not messagebox.askyesno(
+                "Install answer files", f"{folder}\nalready exists. Replace the files for these "
+                                        "nodes?", parent=self):
+            return
+        try:
+            files = answer_files.build(self.settings, self.nodes, passwords)
+            answer_files.write(files, folder)
+        except OSError as e:
+            messagebox.showerror("Install answer files", str(e), parent=self)
+            return
+        self.app.write_log(f"OK    {len(files)} answer file(s) written to {folder}")
+        self.destroy()
+        self.app._open_path(folder + os.sep)
 
 
 if __name__ == "__main__":

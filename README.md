@@ -59,6 +59,28 @@ After that, use **run_app.bat** or the shortcut to start the app.
 
 To run only some sheets, select them in the plan table. If you select nothing, every sheet runs.
 
+## New servers: install answer files
+
+For a touchless install, the tool can create the same files as Cisco's
+[Answer File Generator](https://www.cisco.com/c/en/us/applicat/content/cuc-afg/index.html),
+offline and from the workbook, for CUCM, IM and Presence and Unity Connection 9.0 to 15.
+
+1. Fill in the **Install Settings** and **Install Nodes** sheets. For an older workbook, the
+   button in step 2 offers to add them.
+2. Click **Install answer files**, fix anything it lists, type the passwords and choose a folder.
+3. Each node gets its own folder with `platformConfig.xml`. Publishers also get
+   `clusterConfig.xml`. Keep the file names as they are.
+4. Put each node's files on an ISO (version 15) or a virtual floppy (version 14 and earlier) and
+   attach it to that VM before you start the install.
+
+The installer format stores passwords in a form that can be reversed, so keep these files private
+and delete them after the install. The tool never saves the passwords anywhere else.
+
+`tests/test_answer_files.py` checks that the output is byte-identical to Cisco's page. One case goes
+further than the page: when a workbook has both CUCM subscribers and IM&P nodes, they are listed
+together in one `clusterConfig.xml`. Cisco's page only does one product at a time. Not included:
+import of data during install, and the other products on Cisco's page.
+
 ## Workbook rules
 
 * Red headers are required for **Add**. Teal headers identify the object for **Update** and
@@ -113,6 +135,9 @@ py deploy_cli.py deploy    my_build.xlsx --host 10.10.0.5 --user axladmin
 py deploy_cli.py inventory --host 10.10.0.5 --user axladmin
 ```
 ```bash
+py deploy_cli.py answer-files my_build.xlsx
+```
+```bash
 py deploy_cli.py rollback  my_build_result_20261024_1830.xlsx
 ```
 The password is prompted for, or read from the `CUCM_AXL_PASSWORD` environment variable.
@@ -139,6 +164,7 @@ security profiles (the built-in ones are used), certificates, and service parame
 | `deploy_cli.py` | Same engine from the command line |
 | `cucm_provisioner/objects.py` | Sheet ↔ AXL mapping, deploy order |
 | `cucm_provisioner/engine.py` | Validation, planning, running, logging |
+| `cucm_provisioner/answer_files.py` | Answer files for unattended installs |
 | `cucm_provisioner/axl_client.py` | WSDL-less AXL SOAP client, version detection |
 | `cucm_provisioner/schema.py` + `axl_schema.json` | Per-version element order, defaults, enums |
 | `cucm_provisioner/workbook.py` | Template, reading, results, rollback |
